@@ -5,27 +5,49 @@ import dash_bootstrap_components as dbc
 import plotly.express as px
 import plotly.graph_objects as go
 import pandas as pd
-import numpy as np
 import os
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.preprocessing import OrdinalEncoder
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.ensemble import RandomForestRegressor
 
 print("Inicializando Dashboard...")
 
 # Definir caminhos
 df_stats_path = kagglehub.dataset_download("robikscube/mrbeast-youtube-stats-daily")
-stats_file = os.path.join(df_stats_path, 'MrBeast_youtube_stats.csv')
-thumbnails_file = 'notebooks/output/thumbnails.csv' # Ou o nome do seu arquivo gerado pela IA
+STATS_FILE = os.path.join(df_stats_path, 'MrBeast_youtube_stats.csv')
+THUMBNAILS_FILE = 'notebooks/output/thumbnails.csv' # Ou o nome do seu arquivo gerado pela IA
+MODEL_FEATURES = [
+    'content_semantics.production_value_score',
+    'content_semantics.clickbait_intensity',
+    'content_semantics.disaster_or_danger_element',
+    'emotional_hooks.face_expression',
+    'emotional_hooks.financial_hook',
+    'cultural_context.trend_alignment_status',
+    'cultural_context.title_visual_coherence',
+    'entities_and_objects.human_count_category',
+    'entities_and_objects.mrbeast_face',
+    'entities_and_objects.celebrity_presence',
+    'text_overlay.text_positioning',
+    'text_overlay.contains_money_amount',
+    'text_overlay.contains_arrows_or_graphics',
+    'text_overlay.contains_exclamation'
+]
+CLICKBAIT_PALETTE = {
+  'Natural/Minimal': '#08bdba',
+  'Standard/Moderate': '#d2a106',
+  'Aggressive/Extreme': '#d12771'
+}
 
 # Função para carregar dados (com tratamento de erro básico)
 def load_data():
-    if not os.path.exists(stats_file) or not os.path.exists(thumbnails_file):
-        print(f"Arquivos {stats_file} ou {thumbnails_file} não encontrados.")
+    if not os.path.exists(STATS_FILE) or not os.path.exists(THUMBNAILS_FILE):
+        print(f"Arquivos {STATS_FILE} ou {THUMBNAILS_FILE} não encontrados.")
         return pd.DataFrame(), pd.DataFrame()
 
     # 1. Carregar CSVs
-    df_stats = pd.read_csv(stats_file)
-    df_features = pd.read_csv(thumbnails_file)
+    df_stats = pd.read_csv(STATS_FILE)
+    df_features = pd.read_csv(THUMBNAILS_FILE)
 
     df_stats = df_stats.dropna(subset=['id'])
     df_features = df_features.dropna(subset=['id'])
@@ -78,10 +100,19 @@ if df_main.empty:
     unique_years = [2010, 2025]
     prod_options = []
     clickbait_options = []
+    face_options = []
 else:
     unique_years = sorted(df_main['year'].dropna().unique())
-    prod_options = [{'label': x, 'value': x} for x in df_main['content_semantics.production_value_score'].unique() if pd.notnull(x)]
-    clickbait_options = [{'label': x, 'value': x} for x in df_main['content_semantics.clickbait_intensity'].unique() if pd.notnull(x)]
+    
+    # Função auxiliar para gerar opções limpas
+    def get_options(col) -> list[dcc.Dropdown.Options]:
+        if col in df_main.columns:
+            return [{'label': str(x), 'value': x} for x in sorted(df_main[col].dropna().unique())]
+        return []
+
+    prod_options = get_options('content_semantics.production_value_score')
+    clickbait_options = get_options('content_semantics.clickbait_intensity')
+    face_options = get_options('emotional_hooks.face_expression')
 
 # ===================================================================
 # Sidebar
@@ -107,7 +138,7 @@ sidebar = html.Div([
     html.Label("🎬 Valor de Produção", className="text-white mt-4"),
     dcc.Dropdown(
         id='prod-dropdown',
-        options=prod_options, # type: ignore
+        options=prod_options,
         multi=True,
         placeholder="Todos",
         className="text-dark"
@@ -117,15 +148,25 @@ sidebar = html.Div([
     html.Label("🎣 Intensidade Clickbait", className="text-white mt-3"),
     dcc.Dropdown(
         id='clickbait-dropdown',
-        options=clickbait_options, # type: ignore
+        options=clickbait_options,
         multi=True,
         placeholder="Todos",
         className="text-dark"
     ),
 
+    html.Label("😲 Expressão Facial", className="text-white mt-3"),
+    dcc.Dropdown(
+        id='face-dropdown',
+        options=face_options,
+        multi=True,
+        placeholder="Todas (Ex: Shock, Joy...)",
+        className="text-dark"
+    ),
+
     html.Hr(),
     html.Div([
-        html.Small("Criado com Gemini 1.5 Pro & Dash", className="text-muted d-block"),
+        html.Small("Autor: Adrian Cerbaro", className="text-muted d-block"),
+        html.Small("Criado com Dash (Plotly)", className="text-muted d-block"),
     ], className="mt-auto")
 ], style=SIDEBAR_STYLE)
 
@@ -199,9 +240,10 @@ app.layout = html.Div([sidebar, content])
      Output('bar-importance', 'figure')],
     [Input('year-slider', 'value'),
      Input('prod-dropdown', 'value'),
-     Input('clickbait-dropdown', 'value')]
+     Input('clickbait-dropdown', 'value'),
+     Input('face-dropdown', 'value')]
 )
-def update_dashboard(years, prod_vals, clickbait_vals):
+def update_dashboard(years, prod_vals, clickbait_vals, face_vals):
     if df_main.empty: return "-", "-", "-", "-", {}, {}, {}, {}, {}
 
     # 1. Filtragem Global
@@ -214,6 +256,8 @@ def update_dashboard(years, prod_vals, clickbait_vals):
         dff = dff[dff['content_semantics.production_value_score'].isin(prod_vals)]
     if clickbait_vals:
         dff = dff[dff['content_semantics.clickbait_intensity'].isin(clickbait_vals)]
+    if face_vals:
+        dff = dff[dff['emotional_hooks.face_expression'].isin(face_vals)]
 
     # Filtra dataset de growth baseado nos IDs resultantes
     valid_ids = dff['id'].unique()
@@ -262,7 +306,7 @@ def update_dashboard(years, prod_vals, clickbait_vals):
         fig_line = px.line(
             growth_agg, x='days_since_publish', y='viewCount',
             color='content_semantics.clickbait_intensity',
-            color_discrete_sequence=px.colors.sequential.Plasma_r
+            color_discrete_map=CLICKBAIT_PALETTE
         )
         fig_line.update_layout(template='plotly_dark', margin=dict(l=0, r=0, t=10, b=0), paper_bgcolor='rgba(0,0,0,0)', legend=dict(orientation="h", y=1.1))
     else:
@@ -281,35 +325,70 @@ def update_dashboard(years, prod_vals, clickbait_vals):
     else:
         fig_trend = go.Figure().update_layout(template='plotly_dark')
 
-    # E) Feature Importance (Treinado na hora com os dados filtrados!)
-    # Seleciona colunas numéricas/categóricas relevantes
-    feature_cols = [c for c in dff.columns if c.startswith(('content_semantics.', 'emotional_hooks.', 'technical_visuals.', 'entities_and_objects.')) 
-                    and not any(x in c for x in ['description', 'name_guess', 'key_objects'])]
+    # E) Feature Importance (Random Forest Regressor + OneHotEncoder)
+    valid_features = [f for f in MODEL_FEATURES if f in dff.columns]
     
-    # Limita a top 20 para performance
-    feature_cols = feature_cols[:20] 
-
-    if len(dff) > 10 and feature_cols:
+    if len(dff) > 10 and valid_features:
         try:
-            X = dff[feature_cols].astype(str).fillna("Unknown")
-            y = (dff['virality_z_score'] > 0.5).astype(int) # Target: Viral
+            X = dff[valid_features].copy()
+            # Preencher nulos para string em categóricas
+            cat_cols_in_X = X.select_dtypes(include=['object', 'bool']).columns
+            X[cat_cols_in_X] = X[cat_cols_in_X].fillna('Unknown').astype(str)
+            X = X.fillna(0) # Numéricas com 0
+
+            y = dff['virality_z_score'].fillna(0)
+
+            # Pipeline igual ao relatório
+            categorical_cols = X.select_dtypes(include=['object']).columns.tolist()
+            numeric_cols = [c for c in valid_features if c not in categorical_cols]
+
+            preprocess = ColumnTransformer(transformers=[
+                ('cat', OneHotEncoder(handle_unknown='ignore'), categorical_cols),
+                ('num', 'passthrough', numeric_cols)
+            ])
+
+            model = RandomForestRegressor(
+                n_estimators=300,
+                random_state=42,
+                max_depth=8,
+                min_samples_split=10
+            )
             
-            enc = OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=-1)
-            X_enc = enc.fit_transform(X)
+            pipe = Pipeline(steps=[('preprocess', preprocess), ('model', model)])
+            pipe.fit(X, y)
+
+            # Extrair importâncias e agregar
+            importances = pipe.named_steps['model'].feature_importances_
+            feature_names = pipe.named_steps['preprocess'].get_feature_names_out()
+
+            # Agregação das importâncias (somando o One-Hot de volta para a feature original)
+            # feature_names ex: 'cat__content_semantics.niche_Gaming' ou 'num__viewCount'
+            res = {}
+            for name, imp in zip(feature_names, importances):
+                if name.startswith('cat__'):
+                    # Tenta casar o prefixo com o nome original da coluna
+                    # Ex: cat__content_semantics.production_value_score_High -> content_semantics.production_value_score
+                    for orig_col in categorical_cols:
+                        if name.startswith(f"cat__{orig_col}"):
+                            res[orig_col] = res.get(orig_col, 0) + imp
+                            break
+                elif name.startswith('num__'):
+                    orig_name = name.replace('num__', '')
+                    res[orig_name] = res.get(orig_name, 0) + imp
+
+            imps = pd.DataFrame({'Feature': list(res.keys()), 'Importance': list(res.values())})
             
-            clf = RandomForestClassifier(n_estimators=50, max_depth=5, random_state=42)
-            clf.fit(X_enc, y)
+            # Limpeza de nomes para plot
+            imps['Feature_Clean'] = imps['Feature'].str.split('.').str[-1].str.replace('_', ' ').str.title()
+            imps = imps.sort_values('Importance', ascending=True).tail(15)
             
-            imps = pd.DataFrame({'Feature': feature_cols, 'Importance': clf.feature_importances_})
-            imps['Feature'] = imps['Feature'].str.split('.').str[-1].str.replace('_', ' ').str.title()
-            imps = imps.sort_values('Importance', ascending=False).head(10)
-            
-            fig_imp = px.bar(imps, x='Importance', y='Feature', orientation='h', color='Importance', color_continuous_scale='Viridis')
+            fig_imp = px.bar(imps, x='Importance', y='Feature_Clean', orientation='h', color='Importance', color_continuous_scale='Viridis')
             fig_imp.update_layout(template='plotly_dark', margin=dict(l=0, r=0, t=10, b=0), yaxis={'categoryorder':'total ascending'}, paper_bgcolor='rgba(0,0,0,0)')
-        except:
-            fig_imp = go.Figure().update_layout(template='plotly_dark', title="Dados insuficientes para modelo")
+        except Exception as e:
+            print(f"Erro no modelo: {e}")
+            fig_imp = go.Figure().update_layout(template='plotly_dark', title="Erro no cálculo do modelo")
     else:
-        fig_imp = go.Figure().update_layout(template='plotly_dark', title="Dados insuficientes")
+        fig_imp = go.Figure().update_layout(template='plotly_dark', title="Dados insuficientes para Feature Importance")
 
     return kpi_v, kpi_z, kpi_c, kpi_r, fig_scatter, fig_box, fig_line, fig_trend, fig_imp
 
